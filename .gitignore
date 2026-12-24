@@ -1,2 +1,18 @@
+# Rust build outputs
 /target/
 **/*.rs.bk
+*.pdb
+
+# Legacy Electron / Node artifacts
+/node_modules/
+/dist/
+/out/
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp

@@ -3,11 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 /// Generates an x86_64 COFF object file containing the Windows `.rsrc` section
-/// with the multi-resolution application icon (`RT_ICON` + `RT_GROUP_ICON`)
-/// and Per-Monitor V2 DPI + Common Controls v6 application manifest (`RT_MANIFEST`).
-///
-/// Generating the COFF `.rsrc` directly in pure Rust avoids external dependencies
-/// on `rc.exe` or 64-bit `windres.exe`, working identically on both GNU and MSVC targets.
+/// with RT_ICON, RT_GROUP_ICON, RT_VERSION, and RT_MANIFEST.
 fn main() {
     println!("cargo:rerun-if-changed=assets/blurbar.ico");
     println!("cargo:rerun-if-changed=build.rs");
@@ -15,7 +11,7 @@ fn main() {
     let ico_bytes = fs::read("assets/blurbar.ico").expect("failed to read assets/blurbar.ico");
     let manifest_xml = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="1.0.0.0" processorArchitecture="*" name="Kartikeya.BlurBar" type="win32"/>
+  <assemblyIdentity version="2.0.0.0" processorArchitecture="*" name="Kartikeya.BlurBar" type="win32"/>
   <description>BlurBar Screen Privacy Overlay</description>
   <dependency>
     <dependentAssembly>
@@ -38,7 +34,8 @@ fn main() {
 "#;
 
     let (icons, group_icon) = parse_ico(&ico_bytes);
-    let obj_bytes = build_coff_rsrc(&icons, &group_icon, manifest_xml);
+    let version_info = build_version_info();
+    let obj_bytes = build_coff_rsrc(&icons, &group_icon, &version_info, manifest_xml);
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let obj_path = out_dir.join("resources.o");
@@ -53,54 +50,124 @@ fn parse_ico(ico: &[u8]) -> (Vec<Vec<u8>>, Vec<u8>) {
 
     let mut icons = Vec::with_capacity(count);
     let mut grp = Vec::with_capacity(6 + count * 14);
-    grp.extend_from_slice(&ico[0..6]); // idReserved, idType=1, idCount
+    grp.extend_from_slice(&ico[0..6]);
 
     for i in 0..count {
         let entry = &ico[6 + i * 16..6 + (i + 1) * 16];
         let size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
         let offset = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
         icons.push(ico[offset..offset + size].to_vec());
-
-        // GRPICONDIRENTRY is 14 bytes (first 12 bytes match ICONDIRENTRY + 2-byte nID)
         grp.extend_from_slice(&entry[0..12]);
         grp.extend_from_slice(&((i + 1) as u16).to_le_bytes());
     }
-
     (icons, grp)
 }
 
-fn build_coff_rsrc(icons: &[Vec<u8>], group_icon: &[u8], manifest: &[u8]) -> Vec<u8> {
-    // Resource tree:
-    // Root: 3 type entries: RT_ICON (3), RT_GROUP_ICON (14), RT_MANIFEST (24)
-    //   RT_ICON:       N name entries (1..=N) -> lang 0x0409 -> DataEntry
-    //   RT_GROUP_ICON: 1 name entry (1)      -> lang 0x0409 -> DataEntry
-    //   RT_MANIFEST:   1 name entry (1)      -> lang 0x0409 -> DataEntry
+fn utf16z(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity((s.len() + 1) * 2);
+    for u in s.encode_utf16() {
+        out.extend_from_slice(&u.to_le_bytes());
+    }
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn pad4(v: &mut Vec<u8>) {
+    while v.len() % 4 != 0 {
+        v.push(0);
+    }
+}
+
+fn ver_block(key: &str, value: Option<&[u8]>, is_text: bool, children: &[Vec<u8>]) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(&0u16.to_le_bytes()); // wLength placeholder
+    let w_val_len = match value {
+        Some(val) if is_text => (val.len() / 2) as u16,
+        Some(val) => val.len() as u16,
+        None => 0,
+    };
+    b.extend_from_slice(&w_val_len.to_le_bytes());
+    b.extend_from_slice(&(if is_text { 1u16 } else { 0u16 }).to_le_bytes());
+    b.extend_from_slice(&utf16z(key));
+    pad4(&mut b);
+    if let Some(val) = value {
+        b.extend_from_slice(val);
+    }
+    for ch in children {
+        pad4(&mut b);
+        b.extend_from_slice(ch);
+    }
+    let len = b.len() as u16;
+    b[0..2].copy_from_slice(&len.to_le_bytes());
+    b
+}
+
+fn build_version_info() -> Vec<u8> {
+    // VS_FIXEDFILEINFO (52 bytes)
+    let mut ffi = Vec::with_capacity(52);
+    ffi.extend_from_slice(&0xFEEF_04BDu32.to_le_bytes()); // dwSignature
+    ffi.extend_from_slice(&0x0001_0000u32.to_le_bytes()); // dwStrucVersion
+    ffi.extend_from_slice(&0x0002_0000u32.to_le_bytes()); // dwFileVersionMS (2.0)
+    ffi.extend_from_slice(&0x0000_0000u32.to_le_bytes()); // dwFileVersionLS (0.0)
+    ffi.extend_from_slice(&0x0002_0000u32.to_le_bytes()); // dwProductVersionMS (2.0)
+    ffi.extend_from_slice(&0x0000_0000u32.to_le_bytes()); // dwProductVersionLS (0.0)
+    ffi.extend_from_slice(&0x0000_003Fu32.to_le_bytes()); // dwFileFlagsMask
+    ffi.extend_from_slice(&0u32.to_le_bytes());           // dwFileFlags
+    ffi.extend_from_slice(&0x0004_0004u32.to_le_bytes()); // VOS_NT_WINDOWS32
+    ffi.extend_from_slice(&1u32.to_le_bytes());           // VFT_APP
+    ffi.extend_from_slice(&0u32.to_le_bytes());           // dwFileSubtype
+    ffi.extend_from_slice(&0u32.to_le_bytes());           // dwFileDateMS
+    ffi.extend_from_slice(&0u32.to_le_bytes());           // dwFileDateLS
+
+    let strings = [
+        ("CompanyName", "Kartikeya"),
+        ("FileDescription", "BlurBar Screen Privacy Overlay"),
+        ("FileVersion", "2.0.0.0"),
+        ("InternalName", "BlurBar"),
+        ("OriginalFilename", "BlurBar.exe"),
+        ("ProductName", "BlurBar"),
+        ("ProductVersion", "2.0.0"),
+    ];
+    let str_blocks: Vec<Vec<u8>> = strings
+        .iter()
+        .map(|(k, v)| {
+            let vz = utf16z(v);
+            ver_block(k, Some(&vz), true, &[])
+        })
+        .collect();
+    let str_table = ver_block("040904B0", None, true, &str_blocks);
+    let sfi = ver_block("StringFileInfo", None, true, &[str_table]);
+
+    let trans = [0x09u8, 0x04, 0xB0, 0x04];
+    let var = ver_block("Translation", Some(&trans), false, &[]);
+    let vfi = ver_block("VarFileInfo", None, true, &[var]);
+
+    ver_block("VS_VERSION_INFO", Some(&ffi), false, &[sfi, vfi])
+}
+
+fn build_coff_rsrc(icons: &[Vec<u8>], group_icon: &[u8], version: &[u8], manifest: &[u8]) -> Vec<u8> {
     const RT_ICON: u32 = 3;
     const RT_GROUP_ICON: u32 = 14;
+    const RT_VERSION: u32 = 16;
     const RT_MANIFEST: u32 = 24;
     const LANG_EN_US: u32 = 0x0409;
-
-    // Layout inside `.rsrc`:
-    // 1. Directory tables & entries
-    // 2. Data entries (16 bytes each)
-    // 3. Raw payloads (4-byte aligned)
 
     let dir_hdr = 16usize;
     let dir_ent = 8usize;
     let data_ent = 16usize;
 
-    let n_types = 3usize;
+    let n_types = 4usize;
     let n_icons = icons.len();
-    let total_leaf_items = n_icons + 1 + 1;
+    let total_leaf_items = n_icons + 3;
 
-    // Offsets within .rsrc
     let off_root = 0usize;
     let off_type_icon = off_root + dir_hdr + n_types * dir_ent;
     let off_type_group = off_type_icon + dir_hdr + n_icons * dir_ent;
-    let off_type_manifest = off_type_group + dir_hdr + dir_ent;
+    let off_type_version = off_type_group + dir_hdr + dir_ent;
+    let off_type_manifest = off_type_version + dir_hdr + dir_ent;
 
     let off_langs_start = off_type_manifest + dir_hdr + dir_ent;
-    let lang_dir_sz = dir_hdr + dir_ent; // each has 1 lang entry (0x0409)
+    let lang_dir_sz = dir_hdr + dir_ent;
     let off_data_entries = off_langs_start + total_leaf_items * lang_dir_sz;
     let mut cursor = off_data_entries + total_leaf_items * data_ent;
 
@@ -112,15 +179,12 @@ fn build_coff_rsrc(icons: &[Vec<u8>], group_icon: &[u8], manifest: &[u8]) -> Vec
         payloads.push(ic);
         cursor += ic.len();
     }
-    cursor = (cursor + 3) & !3;
-    payload_offsets.push(cursor);
-    payloads.push(group_icon);
-    cursor += group_icon.len();
-
-    cursor = (cursor + 3) & !3;
-    payload_offsets.push(cursor);
-    payloads.push(manifest);
-    cursor += manifest.len();
+    for p in [group_icon, version, manifest] {
+        cursor = (cursor + 3) & !3;
+        payload_offsets.push(cursor);
+        payloads.push(p);
+        cursor += p.len();
+    }
 
     let rsrc_size = (cursor + 3) & !3;
     let mut rsrc = vec![0u8; rsrc_size];
@@ -134,13 +198,12 @@ fn build_coff_rsrc(icons: &[Vec<u8>], group_icon: &[u8], manifest: &[u8]) -> Vec
         buf[off + 4..off + 8].copy_from_slice(&val.to_le_bytes());
     };
 
-    // Root directory (sorted ascending by ID: 3, 14, 24)
-    write_dir_hdr(&mut rsrc, off_root, 3);
+    write_dir_hdr(&mut rsrc, off_root, 4);
     write_dir_ent(&mut rsrc, off_root + dir_hdr, RT_ICON, 0x8000_0000 | off_type_icon as u32);
     write_dir_ent(&mut rsrc, off_root + dir_hdr + dir_ent, RT_GROUP_ICON, 0x8000_0000 | off_type_group as u32);
-    write_dir_ent(&mut rsrc, off_root + dir_hdr + 2 * dir_ent, RT_MANIFEST, 0x8000_0000 | off_type_manifest as u32);
+    write_dir_ent(&mut rsrc, off_root + dir_hdr + 2 * dir_ent, RT_VERSION, 0x8000_0000 | off_type_version as u32);
+    write_dir_ent(&mut rsrc, off_root + dir_hdr + 3 * dir_ent, RT_MANIFEST, 0x8000_0000 | off_type_manifest as u32);
 
-    // Type directories
     write_dir_hdr(&mut rsrc, off_type_icon, n_icons as u16);
     for i in 0..n_icons {
         let lang_off = off_langs_start + i * lang_dir_sz;
@@ -148,14 +211,14 @@ fn build_coff_rsrc(icons: &[Vec<u8>], group_icon: &[u8], manifest: &[u8]) -> Vec
     }
 
     write_dir_hdr(&mut rsrc, off_type_group, 1);
-    let group_lang_off = off_langs_start + n_icons * lang_dir_sz;
-    write_dir_ent(&mut rsrc, off_type_group + dir_hdr, 1, 0x8000_0000 | group_lang_off as u32);
+    write_dir_ent(&mut rsrc, off_type_group + dir_hdr, 1, 0x8000_0000 | (off_langs_start + n_icons * lang_dir_sz) as u32);
+
+    write_dir_hdr(&mut rsrc, off_type_version, 1);
+    write_dir_ent(&mut rsrc, off_type_version + dir_hdr, 1, 0x8000_0000 | (off_langs_start + (n_icons + 1) * lang_dir_sz) as u32);
 
     write_dir_hdr(&mut rsrc, off_type_manifest, 1);
-    let manifest_lang_off = off_langs_start + (n_icons + 1) * lang_dir_sz;
-    write_dir_ent(&mut rsrc, off_type_manifest + dir_hdr, 1, 0x8000_0000 | manifest_lang_off as u32);
+    write_dir_ent(&mut rsrc, off_type_manifest + dir_hdr, 1, 0x8000_0000 | (off_langs_start + (n_icons + 2) * lang_dir_sz) as u32);
 
-    // Language directories -> Data entries -> Payloads
     for i in 0..total_leaf_items {
         let lang_off = off_langs_start + i * lang_dir_sz;
         let de_off = off_data_entries + i * data_ent;
@@ -164,66 +227,49 @@ fn build_coff_rsrc(icons: &[Vec<u8>], group_icon: &[u8], manifest: &[u8]) -> Vec
 
         let p_off = payload_offsets[i];
         let p = payloads[i];
-        // Data entry: OffsetToData (relocated via IMAGE_REL_AMD64_ADDR32NB relative to `.rsrc`), Size, CodePage, Reserved
         rsrc[de_off..de_off + 4].copy_from_slice(&(p_off as u32).to_le_bytes());
         rsrc[de_off + 4..de_off + 8].copy_from_slice(&(p.len() as u32).to_le_bytes());
         relocs.push(de_off as u32);
-
         rsrc[p_off..p_off + p.len()].copy_from_slice(p);
     }
 
-    // Build x86_64 COFF Object File:
-    //   20-byte COFF Header (Machine = 0x8664 AMD64, NumberOfSections = 1)
-    //   40-byte Section Header (`.rsrc`)
-    //   rsrc bytes
-    //   relocations (10 bytes each, Type = 3 IMAGE_REL_AMD64_ADDR32NB, SymbolTableIndex = 0)
-    //   Symbol Table (1 symbol: `.rsrc`, 18 bytes)
-    //   String Table (4-byte size = 4)
     let raw_ptr = 20u32 + 40u32;
     let reloc_ptr = raw_ptr + rsrc.len() as u32;
     let sym_ptr = reloc_ptr + (relocs.len() as u32) * 10;
 
     let mut obj = Vec::with_capacity(sym_ptr as usize + 18 + 4);
-    // COFF Header
-    obj.extend_from_slice(&0x8664u16.to_le_bytes()); // IMAGE_FILE_MACHINE_AMD64
-    obj.extend_from_slice(&1u16.to_le_bytes());      // NumberOfSections
-    obj.extend_from_slice(&0u32.to_le_bytes());      // TimeDateStamp
-    obj.extend_from_slice(&sym_ptr.to_le_bytes());   // PointerToSymbolTable
-    obj.extend_from_slice(&1u32.to_le_bytes());      // NumberOfSymbols
-    obj.extend_from_slice(&0u16.to_le_bytes());      // SizeOfOptionalHeader
-    obj.extend_from_slice(&0u16.to_le_bytes());      // Characteristics
+    obj.extend_from_slice(&0x8664u16.to_le_bytes());
+    obj.extend_from_slice(&1u16.to_le_bytes());
+    obj.extend_from_slice(&0u32.to_le_bytes());
+    obj.extend_from_slice(&sym_ptr.to_le_bytes());
+    obj.extend_from_slice(&1u32.to_le_bytes());
+    obj.extend_from_slice(&0u16.to_le_bytes());
+    obj.extend_from_slice(&0u16.to_le_bytes());
 
-    // Section Header `.rsrc`
     obj.extend_from_slice(b".rsrc\0\0\0");
-    obj.extend_from_slice(&0u32.to_le_bytes());              // VirtualSize
-    obj.extend_from_slice(&0u32.to_le_bytes());              // VirtualAddress
+    obj.extend_from_slice(&0u32.to_le_bytes());
+    obj.extend_from_slice(&0u32.to_le_bytes());
     obj.extend_from_slice(&(rsrc.len() as u32).to_le_bytes());
     obj.extend_from_slice(&raw_ptr.to_le_bytes());
     obj.extend_from_slice(&reloc_ptr.to_le_bytes());
-    obj.extend_from_slice(&0u32.to_le_bytes());              // PointerToLinenumbers
+    obj.extend_from_slice(&0u32.to_le_bytes());
     obj.extend_from_slice(&(relocs.len() as u16).to_le_bytes());
-    obj.extend_from_slice(&0u16.to_le_bytes());              // NumberOfLinenumbers
-    obj.extend_from_slice(&0x4000_0040u32.to_le_bytes());    // INITIALIZED_DATA | READ
+    obj.extend_from_slice(&0u16.to_le_bytes());
+    obj.extend_from_slice(&0x4000_0040u32.to_le_bytes());
 
-    // Section raw data
     obj.extend_from_slice(&rsrc);
-
-    // Relocations
     for r_off in relocs {
-        obj.extend_from_slice(&r_off.to_le_bytes()); // VirtualAddress within section
-        obj.extend_from_slice(&0u32.to_le_bytes());  // SymbolTableIndex (0 = `.rsrc`)
-        obj.extend_from_slice(&3u16.to_le_bytes());  // IMAGE_REL_AMD64_ADDR32NB
+        obj.extend_from_slice(&r_off.to_le_bytes());
+        obj.extend_from_slice(&0u32.to_le_bytes());
+        obj.extend_from_slice(&3u16.to_le_bytes());
     }
 
-    // Symbol Table: 18-byte symbol `.rsrc` (SectionNumber = 1, StorageClass = 3 IMAGE_SYM_CLASS_STATIC)
     obj.extend_from_slice(b".rsrc\0\0\0");
-    obj.extend_from_slice(&0u32.to_le_bytes()); // Value = 0
-    obj.extend_from_slice(&1i16.to_le_bytes()); // SectionNumber = 1
-    obj.extend_from_slice(&0u16.to_le_bytes()); // Type
-    obj.push(3);                                // StorageClass = STATIC
-    obj.push(0);                                // NumberOfAuxSymbols
-
-    // Empty String Table (4 bytes length = 4)
+    obj.extend_from_slice(&0u32.to_le_bytes());
+    obj.extend_from_slice(&1i16.to_le_bytes());
+    obj.extend_from_slice(&0u16.to_le_bytes());
+    obj.push(3);
+    obj.push(0);
     obj.extend_from_slice(&4u32.to_le_bytes());
     obj
 }

@@ -10,7 +10,7 @@ use windows::UI::Composition::{
     CompositionStretch, CompositionSurfaceBrush, Compositor, ContainerVisual,
     Desktop::DesktopWindowTarget, SpriteVisual,
 };
-use windows::Win32::Foundation::{BOOL, HWND, POINT, RECT};
+use windows::Win32::Foundation::{BOOL, COLORREF, HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
@@ -38,8 +38,8 @@ use windows::Win32::System::WinRT::Composition::{
     ICompositionDrawingSurfaceInterop, ICompositorDesktopInterop, ICompositorInterop,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNOACTIVATE,
+    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOREDRAW,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
 };
 
 #[repr(C)]
@@ -91,6 +91,7 @@ pub struct BlurCompositor {
 
     set_wca: Option<SetWindowCompositionAttributeFn>,
     last_backdrop_kind: Option<BackdropKind>,
+    last_bd_alpha: Option<u8>,
     last_bd_visible: bool,
     last_bd_rect: RECT,
     bar_is_horizontal: bool,
@@ -230,6 +231,7 @@ impl BlurCompositor {
             pill_surface,
             set_wca: load_set_wca(),
             last_backdrop_kind: None,
+            last_bd_alpha: None,
             last_bd_visible: false,
             last_bd_rect: RECT::default(),
             bar_is_horizontal: horizontal,
@@ -266,6 +268,7 @@ impl BlurCompositor {
         self.pill_h = (36.0 * self.scale).ceil();
         self.bar_is_horizontal = horizontal;
         self.last_bd_rect = RECT::default();
+        self.last_bd_alpha = None;
 
         self.root.SetSize(Vector2::new(self.width, self.height))?;
         self.tint_visual
@@ -367,12 +370,24 @@ impl BlurCompositor {
         self.grain_visual.SetOffset(Vector3::new(-x, -y, 0.0))?;
 
         let params = mode.params(intensity);
-        let want_dwm = params.backdrop != BackdropKind::None && w >= 1.0 && h >= 1.0;
+        let want_dwm =
+            params.backdrop != BackdropKind::None && params.blur_alpha > 0 && w >= 1.0 && h >= 1.0;
 
         if want_dwm {
             if self.last_backdrop_kind != Some(params.backdrop) {
                 self.apply_accent(backdrop_hwnd, params.backdrop);
                 self.last_backdrop_kind = Some(params.backdrop);
+            }
+            if self.last_bd_alpha != Some(params.blur_alpha) {
+                unsafe {
+                    let _ = SetLayeredWindowAttributes(
+                        backdrop_hwnd,
+                        COLORREF(0),
+                        params.blur_alpha,
+                        LWA_ALPHA,
+                    );
+                }
+                self.last_bd_alpha = Some(params.blur_alpha);
             }
             let new_rect = RECT {
                 left: self.mon_left + x.round() as i32,

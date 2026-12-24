@@ -909,17 +909,21 @@ unsafe fn draw_logo(
     border: &ID2D1SolidColorBrush,
 ) {
     let outer = rect_f(x, y, x + sz, y + sz);
-    let b_left = rt.CreateSolidColorBrush(&rgba(19, 23, 32, 1.0), None).unwrap();
-    let b_right = rt.CreateSolidColorBrush(&rgba(222, 229, 240, 1.0), None).unwrap();
-    let b_bar = rt.CreateSolidColorBrush(&rgba(235, 240, 248, 0.96), None).unwrap();
-    rt.FillRoundedRectangle(&rrect(outer, sz * 0.24), &b_right);
-    rt.PushAxisAlignedClip(&rect_f(x, y, x + sz * 0.44, y + sz), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    rt.FillRoundedRectangle(&rrect(outer, sz * 0.24), &b_left);
+    let b_left = rt.CreateSolidColorBrush(&rgba(86, 114, 168, 1.0), None).unwrap();
+    let b_right = rt.CreateSolidColorBrush(&rgba(24, 24, 48, 1.0), None).unwrap();
+    let b_line = rt.CreateSolidColorBrush(&rgba(182, 200, 232, 0.78), None).unwrap();
+    let b_bar = rt.CreateSolidColorBrush(&rgba(232, 240, 252, 0.96), None).unwrap();
+    rt.FillRoundedRectangle(&rrect(outer, sz * 0.25), &b_right);
+    rt.FillRoundedRectangle(&rrect(rect_f(x + sz * 0.44, y + sz * 0.28, x + sz * 0.80, y + sz * 0.37), 2.0), &b_line);
+    rt.FillRoundedRectangle(&rrect(rect_f(x + sz * 0.44, y + sz * 0.46, x + sz * 0.86, y + sz * 0.55), 2.0), &b_line);
+    rt.FillRoundedRectangle(&rrect(rect_f(x + sz * 0.44, y + sz * 0.64, x + sz * 0.72, y + sz * 0.73), 2.0), &b_line);
+    rt.PushAxisAlignedClip(&rect_f(x, y, x + sz * 0.46, y + sz), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    rt.FillRoundedRectangle(&rrect(outer, sz * 0.25), &b_left);
     rt.PopAxisAlignedClip();
-    let bx = x + sz * 0.44;
-    rt.FillRectangle(&rect_f(bx - 1.2, y + 1.0, bx + 1.2, y + sz - 1.0), &b_bar);
-    rt.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: bx + 2.8, y: y + sz * 0.5 }, radiusX: 3.4, radiusY: 5.8 }, &b_bar);
-    rt.DrawRoundedRectangle(&rrect(outer, sz * 0.24), border, 1.0, None);
+    let bx = x + sz * 0.46;
+    rt.FillRectangle(&rect_f(bx - 1.1, y + 1.0, bx + 1.1, y + sz - 1.0), &b_bar);
+    rt.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: bx + 2.6, y: y + sz * 0.5 }, radiusX: 3.3, radiusY: 5.5 }, &b_bar);
+    rt.DrawRoundedRectangle(&rrect(outer, sz * 0.25), border, 1.0, None);
 }
 
 unsafe fn draw_mode_swatch(

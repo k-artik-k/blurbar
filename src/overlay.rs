@@ -360,6 +360,7 @@ impl AppState {
             self.trigger_pill(mode.id());
         }
         self.render_now();
+        self.ensure_z_order();
         self.config.save();
         self.notify_changed();
     }
@@ -368,25 +369,26 @@ impl AppState {
         if self.config.side == side {
             return;
         }
-        let was_horiz = self.config.side.is_horizontal();
         self.config.side = side;
-        let is_horiz = side.is_horizontal();
         let axis_len = self.axis_len_dip();
         let cross_len = self.cross_len_dip();
         let new_pos = Self::coverage_to_line_pos(self.config.coverage, axis_len, side);
         self.target_line_pos = new_pos;
-        if was_horiz != is_horiz {
-            self.current_line_pos = new_pos;
-            self.vl = 0.0;
-            self.target_blob_pos = cross_len * 0.5;
-            self.current_blob_pos = cross_len * 0.5;
-            self.vb = 0.0;
-        }
+        self.current_line_pos = new_pos;
+        self.vl = 0.0;
+        self.hovering = false;
+        self.dragging = false;
+        self.peeking = false;
+        self.target_blob_pos = cross_len * 0.5;
+        self.current_blob_pos = cross_len * 0.5;
+        self.vb = 0.0;
+        self.target_blob_w = 0.0;
+        self.current_blob_w = 0.0;
+        self.vbw = 0.0;
         self.blob_dir = Self::default_blob_dir(side);
         self.last_hz_rect = RECT::default();
         self.render_now();
         self.ensure_z_order();
-        self.ensure_animating();
         self.config.save();
         self.notify_changed();
     }
@@ -442,6 +444,10 @@ impl AppState {
         self.last_hz_rect = RECT::default();
 
         unsafe {
+            let mut flags = SWP_NOACTIVATE;
+            if !self.is_effectively_visible() {
+                flags |= SWP_NOZORDER;
+            }
             let _ = SetWindowPos(
                 self.overlay_hwnd,
                 HWND_TOPMOST,
@@ -449,7 +455,7 @@ impl AppState {
                 self.monitor.rect.top,
                 self.monitor.width(),
                 self.monitor.height(),
-                SWP_NOACTIVATE,
+                flags,
             );
         }
         if let Some(comp) = self.compositor.as_mut() {
@@ -538,6 +544,9 @@ impl AppState {
     }
 
     fn sync_hitzone_pos(&mut self) {
+        if !self.is_effectively_visible() {
+            return;
+        }
         let scale = self.monitor.scale();
         let hit_thick = (44.0 * scale).round() as i32;
         let pos_phys = (self.current_line_pos * scale).round() as i32;
@@ -939,7 +948,7 @@ pub fn create_overlay_windows(state: Rc<RefCell<AppState>>) -> Result<()> {
         };
 
         let backdrop_hwnd = CreateWindowExW(
-            WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             bd_cls,
             w!("BlurBarBackdrop"),
             WS_POPUP,
@@ -952,9 +961,11 @@ pub fn create_overlay_windows(state: Rc<RefCell<AppState>>) -> Result<()> {
             hinst,
             None,
         )?;
+        SetLayeredWindowAttributes(backdrop_hwnd, COLORREF(0), 255, LWA_ALPHA)?;
 
         let overlay_hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP
+                | WS_EX_LAYERED
                 | WS_EX_TRANSPARENT
                 | WS_EX_TOPMOST
                 | WS_EX_TOOLWINDOW
@@ -1046,6 +1057,9 @@ unsafe extern "system" fn backdrop_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_NCHITTEST {
+        return LRESULT(-1); // HTTRANSPARENT
+    }
     if msg == WM_ERASEBKGND {
         return LRESULT(1);
     }
@@ -1058,6 +1072,9 @@ unsafe extern "system" fn overlay_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_NCHITTEST {
+        return LRESULT(-1); // HTTRANSPARENT
+    }
     if msg == WM_CREATE {
         let cs = &*(lparam.0 as *const CREATESTRUCTW);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
